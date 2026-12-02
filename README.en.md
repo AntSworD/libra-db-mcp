@@ -26,7 +26,16 @@ npm start
 | `db_list_connections` | None | List the connections the token can access and their IDs |
 | `db_list_tables` | `connectionId` | List tables in the selected database |
 | `db_describe_table` | `tableName`, `connectionId` | Show the columns and data types of a table |
-| `db_query_readonly` | `sql`, `connectionId` | Run a single `SELECT` or `WITH` query with a server-enforced row limit |
+| `db_query_readonly` | `sql`, `connectionId`, `exactSql`, `includeMetrics`, `timeoutMs` | Run one `SELECT` or `WITH` query, optionally unchanged and with query diagnostics |
+| `db_explain` | `sql`, `connectionId` | Get the estimated execution plan for a single `SELECT` or `WITH` query on MySQL or PostgreSQL |
+
+Pass the original query to `db_explain`, for example `{"sql":"SELECT 1 AS ok"}`. The server adds `EXPLAIN`, returns the database's native plan rows, and applies the connection's result byte limit.
+
+For a performance comparison, set `exactSql: true` to send the original SQL unchanged. The tool checks the row limit after fetching results and returns an error if the result exceeds the limit. Set `includeMetrics: true` to get `{rows, metrics}`. `driverQueryMs` includes driver wait and result retrieval. MySQL adds `databaseStatement` with `statementMs`, `rowsExamined`, and table-lock time (`lockTimeMs`) when statement history is enabled and readable. PostgreSQL currently reports driver timings only.
+
+Execution errors include `timeoutSource` and `databaseCanceled`. A MySQL driver inactivity timeout closes the connection and reports `databaseCanceled: null` because the database did not confirm cancellation. A database-reported statement or lock timeout reports `databaseCanceled: true`.
+
+Set `timeoutMs` to override the connection's query timeout for one call. It accepts integers from 100 to 120000 milliseconds. MySQL applies the timeout in the driver and PostgreSQL uses `statement_timeout`. With `includeMetrics`, `metrics.timeoutMs` reports the effective value.
 
 You can omit `connectionId` when the token has access to exactly one connection. If it has access to several, pass the target connection ID. With no grants, `db_list_connections` returns an empty list and database operations are denied.
 

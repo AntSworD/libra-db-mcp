@@ -26,9 +26,18 @@ npm start
 | `db_list_connections` | 无 | 列出令牌已授权的数据库连接及其 ID |
 | `db_list_tables` | `connectionId` | 列出目标数据库的表 |
 | `db_describe_table` | `tableName`、`connectionId` | 查看表字段和数据类型 |
-| `db_query_readonly` | `sql`、`connectionId` | 执行单条 `SELECT` 或 `WITH` 查询，服务端追加行数限制 |
+| `db_query_readonly` | `sql`、`connectionId`、`exactSql`、`includeMetrics`、`timeoutMs` | 执行单条 `SELECT` 或 `WITH` 查询，可按原文执行并返回诊断指标 |
+| `db_explain` | `sql`、`connectionId` | 获取单条 `SELECT` 或 `WITH` 查询的预估执行计划，支持 MySQL 和 PostgreSQL |
 
-查询会在数据库侧包裹并限制最大返回行数，同时检查响应字节数；配置了表白名单时，SQL 中的 `FROM` / `JOIN` 表也必须在白名单内。数据库账号权限仍是最终安全边界。
+调用 `db_explain` 时传入原始查询，例如 `{"sql":"SELECT 1 AS ok"}`。服务端添加 `EXPLAIN`，返回数据库原生的计划行，并应用连接的结果字节上限。
+
+查询默认在数据库侧包裹并限制最大返回行数。性能对照时可传 `{"sql":"SELECT 1 LIMIT 0, 9","exactSql":true,"includeMetrics":true}`。`exactSql` 原样发送 SQL，数据库返回后再检查行数上限，超限会报错。两种模式都检查响应字节数和表白名单。数据库账号权限仍是最终安全边界。
+
+`includeMetrics` 返回 `{rows, metrics}`。`driverQueryMs` 包含驱动等待和结果读取，`connectMs` 是连接获取耗时。MySQL 启用 `performance_schema` 语句历史且账号可读时，`databaseStatement` 提供服务端 `statementMs`、`rowsExamined` 和表锁时间 `lockTimeMs`，缺少数据时返回 `null`。PostgreSQL 暂无单次语句服务端指标。
+
+`timeoutMs` 可覆盖单次查询的超时，支持 100–120000 毫秒的整数。省略时使用连接配置。MySQL 使用驱动超时，PostgreSQL 使用数据库的 `statement_timeout`。启用 `includeMetrics` 时可在 `metrics.timeoutMs` 查看生效值。
+
+数据库连接或执行失败时，响应包含错误码、失败阶段、`timeoutSource` 和 `databaseCanceled`。MySQL 驱动报 `Query inactivity timeout` 时标记为 `mysql_driver` 并关闭连接，数据库是否已取消以 `null` 表示。数据库明确报告语句或锁等待超时时，`databaseCanceled` 为 `true`。调用方先超时时可能收不到 MCP 响应。
 
 令牌只授权一个连接时可省略 `connectionId`。授权多个连接时须传入目标连接的 ID。令牌没有授权时，连接列表为空，数据库操作会被拒绝。
 

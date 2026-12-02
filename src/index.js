@@ -9,7 +9,7 @@ async function withDatabase(config, action) {
       ...db,
       databaseType: config.type,
       maxRows: config.maxRows,
-       maxResultBytes: config.maxResultBytes ?? 5 * 1024 * 1024,
+      maxResultBytes: config.maxResultBytes ?? 5 * 1024 * 1024,
       allowedTables: new Set(config.allowedTables.map((name) => name.toLowerCase())),
     });
   } finally {
@@ -48,6 +48,14 @@ function validateQueryTables(sql, allowedTables) {
     .map((match) => match[1].split('.').pop().toLowerCase());
   const denied = [...new Set(references.filter((name) => !allowedTables.has(name)))];
   if (denied.length) throw new Error(`Table is not allowed: ${denied.join(', ')}`);
+}
+
+function formatQueryResult(rows, maxResultBytes) {
+  const text = JSON.stringify(rows);
+  if (Buffer.byteLength(text, 'utf8') > maxResultBytes) {
+    throw new Error(`Query result exceeds the ${maxResultBytes} byte limit`);
+  }
+  return { content: [{ type: 'text', text }] };
 }
 
 export function createMcpServer({ connections, resolveConnection }) {
@@ -90,16 +98,37 @@ server.tool(
 
 server.tool(
   'db_query_readonly',
-  'Execute one read-only SELECT/WITH query with the configured row limit.',
-  { sql: z.string().min(1), connectionId },
-  ({ sql, connectionId }) => onConnection(connectionId, async ({ query, maxRows, maxResultBytes, allowedTables }) => {
+  'Execute one read-only SELECT/WITH query. Set exactSql for performance comparisons and includeMetrics for query diagnostics.',
+  {
+    sql: z.string().min(1), connectionId,
+    exactSql: z.boolean().optional().describe('Send the original SQL unchanged and check the row limit after execution'),
+    includeMetrics: z.boolean().optional().describe('Return rows alongside driver timings and available database statement metrics'),
+    timeoutMs: z.number().int().min(100).max(120000).optional().describe('Override the connection query timeout for this call, in milliseconds'),
+  },
+  ({ sql, connectionId, exactSql, includeMetrics, timeoutMs }) => onConnection(connectionId, async ({ queryReadOnly, maxRows, maxResultBytes, allowedTables }) => {
     const safeSql = validateReadOnlySql(sql);
     validateQueryTables(safeSql, allowedTables);
-    const limitedSql = `SELECT * FROM (${safeSql}) AS _mcp_result LIMIT ${maxRows}`;
-    const rows = await query(limitedSql);
-    const resultBytes = Buffer.byteLength(JSON.stringify(rows), 'utf8');
-    if (resultBytes > maxResultBytes) throw new Error(`Query result exceeds the ${maxResultBytes} byte limit`);
-    return { content: [{ type: 'text', text: JSON.stringify(rows) }] };
+    if (exactSql && (/\binto\b/i.test(safeSql) || /\/\*(?:!|M!)/i.test(safeSql))) {
+      throw new Error('Exact SQL mode does not allow INTO or executable comments');
+    }
+    const statement = exactSql ? sql : `SELECT * FROM (${safeSql}\n) AS _mcp_result LIMIT ${maxRows}`;
+    const { rows, error, metrics } = await queryReadOnly(statement, includeMetrics, timeoutMs);
+    if (error) {
+      return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error, metrics }) }] };
+    }
+    if (rows.length > maxRows) throw new Error(`Query result exceeds the ${maxRows} row limit`);
+    return formatQueryResult(includeMetrics ? { rows, metrics } : rows, maxResultBytes);
+  }),
+);
+
+server.tool(
+  'db_explain',
+  'Return the estimated execution plan for one read-only SELECT/WITH query on MySQL or PostgreSQL.',
+  { sql: z.string().min(1).describe('SELECT or WITH query to explain'), connectionId },
+  ({ sql, connectionId }) => onConnection(connectionId, async ({ query, maxResultBytes, allowedTables }) => {
+    const safeSql = validateReadOnlySql(sql);
+    validateQueryTables(safeSql, allowedTables);
+    return formatQueryResult(await query(`EXPLAIN ${safeSql}`), maxResultBytes);
   }),
 );
 
